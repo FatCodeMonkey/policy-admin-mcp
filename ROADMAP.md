@@ -5,8 +5,8 @@ and the feature is the evidence. The order may change.
 
 | # | Question | Feature | Status | Tag |
 |---|---|---|---|---|
-| 1 | What does an MCP server actually do, and who is the agent? | Policy API, MCP server, two agents and the demo video | Built | `ep-01-what-is-mcp` |
-| 2 | Why isn't "ask before cancelling" in the prompt enough? | Approval gate enforced in code | Built (`ApprovalGate.cs`) | |
+| 1 | What does an MCP server actually do, and who is the agent? | Policy API, MCP server, two agents and the demo video | Published | `ep-01-what-is-mcp` |
+| 2 | Why isn't "ask before cancelling" in the prompt enough? | Approval gate enforced in code | Built (`ApprovalGate.cs`) | `ep-02-approval-gate` |
 | 3 | Can a free local model do this job as well as a cloud one? | Evals: a fixed question set run against several models | Planned | |
 | 4 | Where do the time and tokens go in one answer? | OpenTelemetry tracing | Planned | |
 | 5 | Whose permissions does an agent act with? | Sign-in and per-user entitlements | Planned | |

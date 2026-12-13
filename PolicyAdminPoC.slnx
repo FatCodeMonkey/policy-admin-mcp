@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PolicyAdmin.Agent/PolicyAdmin.Agent.csproj" />
+    <Project Path="src/PolicyAdmin.AgentCore/PolicyAdmin.AgentCore.csproj" />
+    <Project Path="src/PolicyAdmin.Api/PolicyAdmin.Api.csproj" />
+    <Project Path="src/PolicyAdmin.Mcp/PolicyAdmin.Mcp.csproj" />
+    <Project Path="src/PolicyAdmin.TestUi/PolicyAdmin.TestUi.csproj" />
+  </Folder>
+</Solution>

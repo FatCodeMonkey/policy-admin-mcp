@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP PoC Walkthrough</title>
+<!--
+  Animated walkthrough of the Policy Admin MCP PoC, built to be rendered to video.
+  Everything is driven by one clock: window.__render(t) draws the frame at t seconds.
+  Live:      open in a browser. Space = pause, Left/Right = seek 5s, ?t=120 starts at 2:00.
+  Recording: ?record=1 hides the controls; recorder/ steps the clock frame by frame.
+  Tool calls and responses come from capture.js, recorded from the running PoC.
+-->
+<style>
+  :root {
+    --bg: #0a0f1e; --panel: #111a2e; --panel2: #16213a; --line: #24314f;
+    --text: #e8edf7; --muted: #93a1bd; --dim: #5d6b88;
+    --cyan: #38bdf8; --violet: #a78bfa; --green: #34d399; --amber: #fbbf24; --red: #f87171;
+    --mono: 'Cascadia Code', 'Cascadia Mono', Consolas, monospace;
+  }
+  html, body { margin: 0; height: 100%; background: #04060c; overflow: hidden; }
+  #stage {
+    position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0;
+    overflow: hidden; color: var(--text);
+    font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+    background:
+      radial-gradient(1200px 700px at 15% -10%, #1a2a55 0%, transparent 60%),
+      radial-gradient(900px 600px at 110% 110%, #2a1a50 0%, transparent 60%), var(--bg);
+  }
+  .scene { position: absolute; inset: 0; display: none; }
+  .abs { position: absolute; }
+  .mono { font-family: var(--mono); }
+  .kicker { font-size: 26px; letter-spacing: .18em; text-transform: uppercase; color: var(--cyan); font-weight: 600; }
+  h1 { margin: 0; font-size: 104px; line-height: 1.02; font-weight: 700; letter-spacing: -.02em; }
+  h2 { margin: 0; font-size: 60px; font-weight: 700; letter-spacing: -.01em; }
+  .sub { font-size: 36px; color: var(--muted); line-height: 1.35; }
+  .chip { display: inline-block; padding: 10px 22px; border-radius: 999px; border: 1px solid var(--line);
+          background: var(--panel); font-size: 26px; margin-right: 14px; color: var(--muted); }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 22px; padding: 34px 38px; box-sizing: border-box; }
+  .badge { display: inline-block; font-size: 18px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase;
+           padding: 4px 12px; border-radius: 8px; vertical-align: middle; }
+  .b-read { background: #0f3b2e; color: var(--green); }
+  .b-write { background: #3d2f0c; color: var(--amber); }
+  .b-destr { background: #43171b; color: var(--red); }
+  .b-ai { background: #2a2150; color: var(--violet); }
+  .b-code { background: #0c2c40; color: var(--cyan); }
+  .m-get { color: var(--green); } .m-post { color: var(--amber); }
+
+  /* captions */
+  .cap { position: absolute; left: 50%; bottom: 46px; transform: translateX(-50%); max-width: 1600px; width: max-content;
+         background: rgba(5,8,18,.82); border: 1px solid var(--line); border-radius: 16px;
+         padding: 16px 30px; font-size: 32px; line-height: 1.35; text-align: center; color: #f2f5fb; }
+  .footnote { position: absolute; right: 40px; bottom: 12px; font-size: 17px; color: var(--dim); }
+  #progress { position: absolute; left: 0; bottom: 0; height: 5px; background: linear-gradient(90deg, var(--cyan), var(--violet)); width: 0; }
+
+  /* architecture nodes */
+  .node { position: absolute; width: 280px; height: 190px; border-radius: 22px; background: var(--panel);
+          border: 2px solid var(--line); box-sizing: border-box; padding: 22px; text-align: center; }
+  .node .t { font-size: 30px; font-weight: 700; }
+  .node .p { font-size: 22px; color: var(--muted); margin-top: 6px; }
+  .node .port { font-family: var(--mono); font-size: 20px; color: var(--cyan); margin-top: 10px; }
+  .arrow { position: absolute; height: 3px; background: var(--line); }
+  .arrow::after { content: ''; position: absolute; right: -2px; top: -7px; border: 8.5px solid transparent; border-left: 12px solid var(--line); border-right: 0; }
+  .alabel { position: absolute; font-size: 16px; line-height: 1.3; color: var(--muted); text-align: center; font-family: var(--mono); }
+
+  /* code */
+  pre.code { margin: 0; font-family: var(--mono); font-size: 23px; line-height: 1.5; color: #cfd8ea; white-space: pre; }
+  .k { color: #c792ea; } .s { color: #a5e3a0; } .a { color: #7dd3fc; } .c { color: #6b7a99; }
+  .hlbox { position: absolute; border: 3px solid var(--amber); border-radius: 12px; box-shadow: 0 0 30px rgba(251,191,36,.35); }
+
+  /* flow steps */
+  .step { display: flex; align-items: center; gap: 24px; font-size: 30px; padding: 16px 26px; border-radius: 16px;
+          background: var(--panel); border: 1px solid var(--line); margin-bottom: 14px; }
+  .step .n { width: 50px; height: 50px; border-radius: 50%; background: var(--panel2); display: grid; place-items: center;
+             font-weight: 700; color: var(--muted); flex: none; }
+  .step.ai { border-color: #4b3b8a; background: #1a1636; }
+  .step.ai .n { background: #2a2150; color: var(--violet); }
+  .step .grow { flex: 1; }
+
+  /* demo layout */
+  .dhead { position: absolute; left: 60px; top: 34px; right: 60px; display: flex; align-items: baseline; gap: 22px; }
+  .dhead .num { font-size: 26px; color: var(--cyan); font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  .dhead .ttl { font-size: 40px; font-weight: 700; }
+  .chat { position: absolute; left: 60px; top: 110px; width: 1000px; height: 820px; display: flex; flex-direction: column;
+          justify-content: flex-end; gap: 18px; overflow: hidden;
+          -webkit-mask-image: linear-gradient(transparent 0, #000 90px); mask-image: linear-gradient(transparent 0, #000 90px); }
+  .chat-frame { position: absolute; left: 40px; top: 100px; width: 1040px; height: 840px; border-radius: 24px;
+                background: rgba(13,20,38,.75); border: 1px solid var(--line); }
+  .msg { max-width: 860px; padding: 18px 26px; border-radius: 20px; font-size: 27px; line-height: 1.42; white-space: pre-wrap; flex: none; }
+  .msg.user { align-self: flex-end; background: #1f4f86; border-bottom-right-radius: 6px; }
+  .msg.agent { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line); border-bottom-left-radius: 6px; }
+  .who { font-size: 17px; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; font-weight: 700; }
+  .think { align-self: flex-start; font-size: 22px; color: var(--violet); padding: 10px 20px; border-radius: 12px;
+           background: #1a1636; border: 1px dashed #4b3b8a; flex: none; }
+  .tool { align-self: flex-start; width: 900px; border-radius: 18px; background: #0d1426; border: 1px solid var(--line);
+          padding: 18px 24px; flex: none; box-sizing: border-box; }
+  .tool .th { display: flex; align-items: center; gap: 14px; font-size: 24px; font-weight: 700; }
+  .tool .tag { font-size: 16px; letter-spacing: .12em; color: var(--muted); font-weight: 700; }
+  .tool .args { font-family: var(--mono); font-size: 20px; color: #9fb4d6; margin-top: 10px; white-space: pre-wrap; }
+  .tool .perm { display: inline-block; margin-top: 12px; font-size: 19px; padding: 5px 14px; border-radius: 8px; }
+  .perm.ok { background: #0f3b2e; color: var(--green); } .perm.ask { background: #3d2f0c; color: var(--amber); }
+  .perm.danger { background: #43171b; color: var(--red); }
+  .tool .res { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 20px;
+               color: #cfe9d9; white-space: pre-wrap; line-height: 1.45; }
+  .tool .res.err { color: #fecaca; }
+
+  .hood { position: absolute; left: 1110px; top: 100px; width: 770px; height: 840px; border-radius: 24px;
+          background: rgba(8,12,24,.85); border: 1px solid var(--line); }
+  .hood .ht { position: absolute; left: 26px; top: 18px; font-size: 18px; letter-spacing: .14em; text-transform: uppercase;
+              color: var(--muted); font-weight: 700; }
+  .hnode { position: absolute; top: 60px; width: 160px; height: 110px; border-radius: 16px; background: var(--panel);
+           border: 2px solid var(--line); box-sizing: border-box; text-align: center; padding-top: 18px; z-index: 2;
+           transition: none; }
+  .hnode .t { font-size: 21px; font-weight: 700; } .hnode .p { font-size: 16px; color: var(--muted); font-family: var(--mono); margin-top: 4px; }
+  .hnode.on { border-color: var(--cyan); box-shadow: 0 0 28px rgba(56,189,248,.45); }
+  .hnode.llm.on { border-color: var(--violet); box-shadow: 0 0 28px rgba(167,139,250,.5); }
+  .hline { position: absolute; top: 114px; height: 2px; background: var(--line); z-index: 1; }
+  .dot { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; z-index: 1; display: none; }
+  .dot.req { background: var(--cyan); box-shadow: 0 0 20px var(--cyan); }
+  .dot.res { background: var(--green); box-shadow: 0 0 20px var(--green); }
+  .dot.err { background: var(--red); box-shadow: 0 0 20px var(--red); }
+  .log { position: absolute; left: 22px; right: 22px; top: 200px; bottom: 22px; display: flex; flex-direction: column;
+         justify-content: flex-end; gap: 8px; overflow: hidden; }
+  .ll { font-family: var(--mono); font-size: 18px; line-height: 1.4; color: #c4cee2; flex: none; white-space: pre-wrap;
+        overflow-wrap: anywhere; padding-left: 64px; text-indent: -64px; }
+  .ll .lt { display: inline-block; width: 64px; font-weight: 700; text-indent: 0; }
+  .lt.ai { color: var(--violet); } .lt.mcp { color: var(--cyan); } .lt.http { color: var(--amber); }
+  .lt.sql { color: #f0abfc; } .lt.ok { color: var(--green); } .lt.bad { color: var(--red); }
+
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 40px; }
+  .take { font-size: 30px; line-height: 1.4; }
+  .take b { display: block; font-size: 36px; margin-bottom: 10px; }
+
+  #controls { position: fixed; left: 12px; bottom: 10px; color: #8892a8; font: 13px system-ui; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="progress"></div></div>
+<div id="controls">Space: pause · ←/→: seek 5s</div>
+<script src="capture.js"></script>
+<script>
+"use strict";
+const C = window.CAPTURE;
+const stage = document.getElementById('stage');
+const scenes = [];
+
+// ------------------------------------------------------------------ helpers
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function h(tag, cls, html, attrs = {}) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (html != null) e.innerHTML = html;
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  return e;
+}
+function at(e, tIn, anim = 'up', tOut) {            // reveal an element at tIn (scene-relative seconds)
+  e.dataset.in = tIn; e.dataset.anim = anim; if (tOut != null) e.dataset.out = tOut; return e;
+}
+function pos(e, x, y, w, hgt) {
+  e.classList.add('abs'); e.style.left = x + 'px'; e.style.top = y + 'px';
+  if (w != null) e.style.width = w + 'px'; if (hgt != null) e.style.height = hgt + 'px'; return e;
+}
+function scene(dur) {
+  const el = h('section', 'scene'); stage.insertBefore(el, document.getElementById('progress'));
+  const s = { el, dur }; scenes.push(s); return s;
+}
+function cap(s, tIn, tOut, text) { s.el.append(at(h('div', 'cap', text), tIn, 'fade', tOut)); }
+const money = v => new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP',
+  minimumFractionDigits: v % 1 ? 2 : 0 }).format(v);
+const fmtDate = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const toolMeta = Object.fromEntries(C.tools.map(t => [t.name, t]));
+function toolKind(name) {
+  const a = toolMeta[name].annotations || {};
+  return a.readOnlyHint ? 'read' : a.destructiveHint ? 'destr' : 'write';
+}
+const kindBadge = k => k === 'read' ? '<span class="badge b-read">read-only</span>'
+  : k === 'destr' ? '<span class="badge b-destr">destructive</span>' : '<span class="badge b-write">write</span>';
+
+// ================================================================== SCENE: title
+{
+  const s = scene(9);
+  s.el.append(
+    pos(at(h('div', 'kicker', 'AI Community · Proof of concept'), 0.4), 160, 300),
+    pos(at(h('h1', '', 'From API to AI agent'), 0.8), 160, 360),
+    pos(at(h('div', 'sub', 'How the Model Context Protocol (MCP) lets an AI agent<br>discover and safely use a real insurance API'), 1.6), 160, 500, 1500),
+    pos(at(h('div', '', '<span class="chip">.NET 10</span><span class="chip">Model Context Protocol</span><span class="chip">SQLite</span><span class="chip">Claude Code</span>'), 2.6), 160, 660),
+  );
+}
+
+// ================================================================== SCENE: why MCP
+{
+  const s = scene(20);
+  s.el.append(pos(at(h('h2', '', 'Why MCP?'), 0.2), 120, 90));
+  const left = pos(at(h('div', 'card', `
+      <div class="kicker" style="color:var(--muted)">Today</div>
+      <div style="font-size:40px;font-weight:700;margin:10px 0 26px">APIs are built for developers</div>
+      <div style="font-size:30px;line-height:1.9;color:var(--muted)">
+        1&nbsp; A developer reads the API docs<br>2&nbsp; Writes code for each call<br>3&nbsp; Ships it, then repeats for the next API</div>
+      <div class="mono" style="margin-top:26px;font-size:26px"><span class="m-get">GET</span> /policies/HOM-100234</div>`), 1.0, 'left'), 120, 200, 800, 500);
+  const right = pos(at(h('div', 'card', `
+      <div class="kicker">With MCP</div>
+      <div style="font-size:40px;font-weight:700;margin:10px 0 26px">Agents discover tools at runtime</div>
+      <div style="font-size:30px;line-height:1.9;color:var(--muted)">
+        1&nbsp; The agent asks: <i>"what tools do you have?"</i><br>2&nbsp; Reads each tool's description<br>3&nbsp; Picks the right tool for each question</div>
+      <div class="mono" style="margin-top:26px;font-size:26px;color:var(--cyan)">tools/list → SearchPolicies, GetPolicy, …</div>`), 8.5, 'up'), 1000, 200, 800, 500);
+  right.style.borderColor = '#2b5a85';
+  s.el.append(left, right);
+  s.el.append(pos(at(h('div', 'sub', 'MCP is an open standard: <b style="color:var(--text)">one protocol, any agent, any system.</b>'), 14.5, 'fade'), 120, 760, 1700));
+  cap(s, 1.0, 8.3, 'Traditional APIs assume a developer has read the docs and written code for every call.');
+  cap(s, 8.5, 19.6, 'MCP lets an AI agent ask a server which tools exist, read their descriptions, and decide which to call.');
+}
+
+// ================================================================== SCENE: architecture
+{
+  const s = scene(27);
+  s.el.append(pos(at(h('h2', '', 'What we built'), 0.2), 120, 90));
+  const nodes = [
+    ['You', 'ask a question<br>in plain English', '', 0.8],
+    ['AI agent', 'Claude Code<br>+ the LLM', '', 2.2],
+    ['MCP server', '.NET 10 · C# MCP SDK', 'localhost:5090/mcp', 4.6],
+    ['Policy API', '.NET 10 · REST + OpenAPI', 'localhost:5080', 7.0],
+    ['SQLite', 'policies, claims,<br>policyholders', '', 9.0],
+  ];
+  const labels = ['question', 'MCP<br>JSON-RPC', 'HTTP<br>JSON', 'EF Core<br>SQL'];
+  nodes.forEach(([t, p, port, ti], i) => {
+    const x = 90 + i * 360;
+    const n = pos(at(h('div', 'node', `<div class="t">${t}</div><div class="p">${p}</div>${port ? `<div class="port">${port}</div>` : ''}`), ti, 'pop'), x, 330, 260);
+    if (i === 2) n.style.borderColor = 'var(--cyan)';
+    if (i === 3) n.style.borderColor = 'var(--amber)';
+    s.el.append(n);
+    if (i < 4) {
+      s.el.append(pos(at(h('div', 'arrow'), ti + 0.8, 'fade'), x + 272, 425, 76));
+      s.el.append(pos(at(h('div', 'alabel', labels[i]), ti + 0.8, 'fade'), x + 260, 362, 100));
+    }
+  });
+  s.el.append(pos(at(h('div', '', `<span class="badge b-ai">AI</span>&nbsp; decides which tool to call`), 3.2, 'fade'), 460, 540));
+  s.el.append(pos(at(h('div', '', `<span class="badge b-code">code</span>&nbsp; tool call → HTTP request`), 5.6, 'fade'), 820, 540));
+  s.el.append(pos(at(h('div', '', `<span class="badge b-code">code</span>&nbsp; business rules + data`), 8.0, 'fade'), 1180, 540));
+  const apim = pos(at(h('div', 'card', `<div style="font-size:30px;font-weight:700;color:var(--cyan)">In production: Azure API Management AI Gateway</div>
+      <div style="font-size:26px;color:var(--muted);margin-top:10px">APIM can generate the MCP server from the API's OpenAPI spec, with auth, rate limits and logging, and no MCP code to maintain.</div>`), 17.5, 'up'), 560, 640, 1100);
+  apim.style.borderStyle = 'dashed'; apim.style.borderColor = 'var(--cyan)';
+  s.el.append(apim);
+  cap(s, 0.8, 8.6, 'The PoC is two small .NET 10 services, plus an off-the-shelf AI agent.');
+  cap(s, 8.8, 17.2, 'The MCP server turns tool calls into ordinary HTTP requests to the Policy API.');
+  cap(s, 17.4, 26.6, 'In production, APIM\'s AI Gateway can play the MCP server\'s role.');
+}
+
+// ================================================================== SCENE: the Policy API
+{
+  const s = scene(27);
+  s.el.append(pos(at(h('div', 'kicker', 'Part 1'), 0.2), 120, 70), pos(at(h('h2', '', 'The Policy API: plain REST'), 0.3), 120, 110));
+  const ops = [
+    ['GET', '/policies?holderName=…', 'SearchPolicies', 'read'],
+    ['GET', '/policies/{policyNumber}', 'GetPolicy', 'read'],
+    ['POST', '/policies/{policyNumber}/claims', 'FileClaim', 'write'],
+    ['POST', '/policies/{policyNumber}/cancel', 'CancelPolicy', 'destr'],
+  ];
+  ops.forEach(([m, path, id, k], i) => {
+    const row = pos(at(h('div', 'card', `<div style="display:flex;align-items:center;gap:22px">
+        <span class="mono ${m === 'GET' ? 'm-get' : 'm-post'}" style="font-size:26px;font-weight:700;width:80px">${m}</span>
+        <span class="mono" style="font-size:25px;flex:1">${path}</span>${kindBadge(k)}</div>
+        <div style="font-size:22px;color:var(--muted);margin-top:8px;margin-left:102px">operationId: <span class="mono" style="color:var(--text)">${id}</span></div>`),
+      1.0 + i * 0.7, 'left'), 120, 220 + i * 142, 1000);
+    row.style.padding = '22px 30px';
+    s.el.append(row);
+  });
+  const data = pos(at(h('div', 'card', `<div class="kicker" style="color:var(--muted);font-size:20px">Fictional sample data</div>
+      <div style="display:flex;gap:40px;margin-top:16px">
+        <div><div style="font-size:64px;font-weight:700">4</div><div style="color:var(--muted);font-size:24px">policyholders</div></div>
+        <div><div style="font-size:64px;font-weight:700">6</div><div style="color:var(--muted);font-size:24px">policies</div></div>
+        <div><div style="font-size:64px;font-weight:700">2</div><div style="color:var(--muted);font-size:24px">claims</div></div></div>
+      <div style="font-size:22px;color:var(--muted);margin-top:14px">Home · Motor · Travel · Commercial Property</div>`), 4.5, 'up'), 1190, 220, 610);
+  const rules = pos(at(h('div', 'card', `<div class="kicker" style="color:var(--muted);font-size:20px">Business rules live here</div>
+      <div style="font-size:25px;line-height:1.65;margin-top:12px">
+        • Claims only on <b>Active</b> policies<br>• Loss date inside the policy period<br>• Cancellation date from today to expiry</div>
+      <div class="mono" style="font-size:19px;margin-top:14px;line-height:1.6;white-space:nowrap">
+        <span style="color:var(--amber)">400</span> bad input · <span style="color:var(--amber)">404</span> not found · <span style="color:var(--red)">409</span> conflict</div>`), 11.5, 'up'), 1190, 530, 610);
+  s.el.append(data, rules);
+  cap(s, 0.8, 9.6, 'The Policy API is an ordinary REST API. It knows nothing about AI or MCP.');
+  cap(s, 9.8, 18.4, 'The business rules are enforced here, so no agent can get around them.');
+  cap(s, 18.6, 26.6, 'Errors come back as clear "problem details" that an agent can read and explain.');
+}
+
+// ================================================================== SCENE: the MCP server
+{
+  const s = scene(32);
+  s.el.append(pos(at(h('div', 'kicker', 'Part 2'), 0.2), 120, 70), pos(at(h('h2', '', 'The MCP server: tools for the agent'), 0.3), 120, 110));
+  const code = `<span class="c">// PolicyTools.cs: one method per tool</span>
+[<span class="a">McpServerTool</span>(Name = <span class="s">"SearchPolicies"</span>, ReadOnly = <span class="k">true</span>)]
+[<span class="a">Description</span>(<span class="s">"Search insurance policies by policyholder</span>
+<span class="s">  name, status or product. Use this to find a policy</span>
+<span class="s">  number when you only know the customer's name,</span>
+<span class="s">  then call GetPolicy for full details."</span>)]
+<span class="k">public</span> Task&lt;<span class="k">string</span>&gt; SearchPolicies(
+    [<span class="a">Description</span>(<span class="s">"Part of the policyholder's name"</span>)]
+    <span class="k">string</span>? holderName, ...)
+  =&gt; Send(<span class="m-get">GET</span> <span class="s">"/policies?holderName=..."</span>);`;
+  const codeCard = pos(at(h('div', 'card', `<pre class="code">${code}</pre>`), 1.0, 'left'), 120, 220, 980);
+  s.el.append(codeCard);
+  s.el.append(pos(at(h('div', 'hlbox'), 9.5, 'fade', 19), 140, 325, 940, 134));
+  const t0 = C.tools.find(t => t.name === 'SearchPolicies');
+  const list = C.tools.map(t => `<div style="display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)">
+      <span class="mono" style="font-size:26px">${t.name}</span>${kindBadge(toolKind(t.name))}</div>`).join('');
+  s.el.append(pos(at(h('div', 'card', `<div class="kicker" style="font-size:20px">What the agent receives · tools/list</div>
+      <div style="margin-top:12px">${list}</div>
+      <div class="mono" style="font-size:19px;color:var(--muted);margin-top:18px;line-height:1.5">
+        "${esc(t0.name)}": {<br>&nbsp; "description": "Search insurance policies…",<br>
+        &nbsp; "inputSchema": { holderName, status, product },<br>&nbsp; "annotations": { "readOnlyHint": ${t0.annotations.readOnlyHint} } }</div>`), 5.0, 'up'), 1160, 220, 640));
+  s.el.append(pos(at(h('div', 'sub', '<b style="color:var(--amber)">The description is the interface.</b> It\'s the only thing the model reads when choosing a tool.'), 10.0, 'fade'), 120, 780, 1700));
+  cap(s, 1.0, 9.4, 'Each C# method becomes one MCP tool, mapped one-to-one to an API operation.');
+  cap(s, 9.6, 20.6, 'The descriptions tell the model when to use each tool and what to pass.');
+  cap(s, 20.8, 31.6, 'Read-only and destructive hints let clients ask for approval before risky calls.');
+}
+
+// ================================================================== SCENE: how a call flows
+{
+  const s = scene(28);
+  s.el.append(pos(at(h('div', 'kicker', 'Part 3'), 0.2), 120, 70), pos(at(h('h2', '', 'How one question becomes an API call'), 0.3), 120, 110));
+  const steps = [
+    ['Agent fetches the tool list from the MCP server', 'code'],
+    ['Your question + tool descriptions go to the model', 'code'],
+    ['The model picks a tool and fills in the arguments', 'ai'],
+    ['Agent asks your permission, sends tools/call', 'code'],
+    ['MCP server turns it into an HTTP request', 'code'],
+    ['Policy API applies the rules and queries SQLite', 'code'],
+    ['The model reads the result and writes the answer', 'ai'],
+  ];
+  const wrap = pos(h('div'), 120, 210, 1300);
+  steps.forEach(([t, k], i) => wrap.append(at(h('div', 'step' + (k === 'ai' ? ' ai' : ''),
+    `<div class="n">${i + 1}</div><div class="grow">${t}</div><span class="badge ${k === 'ai' ? 'b-ai' : 'b-code'}">${k === 'ai' ? 'AI' : 'code'}</span>`), 1.0 + i * 1.6, 'left')));
+  s.el.append(wrap);
+  s.el.append(pos(at(h('div', 'card', `<div style="font-size:72px;font-weight:700;color:var(--violet)">2 of 7</div>
+      <div style="font-size:28px;color:var(--muted);margin-top:8px">steps involve AI judgement. Everything else is ordinary, predictable code.</div>`), 13.5, 'pop'), 1470, 380, 380));
+  cap(s, 1.0, 13.2, 'Here is the full path from a question in plain English to a database query.');
+  cap(s, 13.4, 27.6, 'Only choosing the tool and writing the answer involve the model. The rest is deterministic.');
+}
+
+// ================================================================== SCENE: demo intro
+{
+  const s = scene(9);
+  s.el.append(pos(at(h('div', 'kicker', 'Part 4 · Live run'), 0.2), 160, 230), pos(at(h('h1', '', 'Five questions'), 0.4), 160, 280));
+  const qs = ['A simple lookup', 'Chaining two tools', 'When the rules say no', 'Filing a claim', 'A destructive action'];
+  qs.forEach((q, i) => s.el.append(pos(at(h('div', 'sub', `<span style="color:var(--cyan);font-weight:700">${i + 1}</span>&nbsp;&nbsp;${q}`), 1.2 + i * 0.5, 'left'), 170, 440 + i * 70)));
+  s.el.append(pos(at(h('div', 'sub', 'Left: the conversation.<br>Right: what happens under the hood.'), 4.0, 'fade'), 1100, 470, 700));
+}
+
+// ================================================================== SCENES: demo questions
+const HX = [1110 + 22, 1110 + 22 + 190, 1110 + 22 + 380, 1110 + 22 + 570];   // hood node left edges (stage coords)
+const HC = HX.map(x => x + 80);                                              // centres
+const HY = 100 + 60 + 55;
+const hood = {
+  http(c) {
+    const a = c.arguments, pn = encodeURIComponent(a.policyNumber || '');
+    switch (c.tool) {
+      case 'SearchPolicies': return ['GET', '/policies?' + Object.entries(a).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')];
+      case 'GetPolicy': return ['GET', `/policies/${pn}`];
+      case 'FileClaim': return ['POST', `/policies/${pn}/claims`];
+      case 'CancelPolicy': return ['POST', `/policies/${pn}/cancel`];
+    }
+  },
+  sql(c) {
+    const a = c.arguments;
+    switch (c.tool) {
+      case 'SearchPolicies': return `SELECT … WHERE Name LIKE '%${a.holderName}%'` + (a.product ? ` AND Product = '${a.product}'` : '');
+      case 'GetPolicy': return `SELECT … WHERE PolicyNumber = '${a.policyNumber}' (+ claims)`;
+      case 'FileClaim': return c.isError ? `SELECT … '${a.policyNumber}' → rule check: not Active ✗` : `INSERT INTO Claims (…) VALUES ('CLM-…', '${a.policyNumber}', …)`;
+      case 'CancelPolicy': return `UPDATE Policies SET Status = 'Cancelled' WHERE …`;
+    }
+  },
+  status(c) {
+    if (c.isError) { const m = c.text.match(/returned (\d{3} [A-Za-z ]+?):/); return m ? m[1] : 'error'; }
+    const j = JSON.parse(c.text);
+    if (Array.isArray(j)) return `200 OK · ${j.length} ${j.length === 1 ? 'policy' : 'policies'}`;
+    return c.tool === 'FileClaim' ? '201 Created' : '200 OK';
+  },
+  preview(c) {
+    if (c.isError) { const j = JSON.parse(c.text.slice(c.text.indexOf('{'))); return j.detail; }
+    const j = JSON.parse(c.text);
+    if (Array.isArray(j)) return j.map(p => `${p.policyNumber}  ${p.product.padEnd(9)} ${p.status}`).join('\n');
+    if (c.tool === 'GetPolicy') return `${j.policyNumber} · ${j.product} · ${j.status}\nExcess ${money(j.excess)} · Sum insured ${money(j.sumInsured)}\n` +
+      j.claims.map(x => `${x.claimNumber} · ${x.status} · ${money(x.estimatedAmount)}`).join('\n');
+    if (c.tool === 'FileClaim') return `${j.claimNumber} · ${j.status} · ${money(j.estimatedAmount)} · loss ${j.lossDate}`;
+    if (c.tool === 'CancelPolicy') return `${j.policyNumber} · ${j.status} from ${j.effectiveDate}\nRefund ${money(j.refundAmount)}`;
+    return c.text;
+  },
+};
+
+function demo(index, title, calls, steps) {
+  const s = scene(0);
+  s.el.append(h('div', 'dhead', `<span class="num">Question ${index} of 5</span><span class="ttl">${title}</span>`));
+  s.el.append(h('div', 'chat-frame'));
+  const chat = h('div', 'chat'); s.el.append(chat);
+  const hoodEl = h('div', 'hood', '<div class="ht">Under the hood · real traffic from the PoC</div>'); s.el.append(hoodEl);
+  const names = [['Agent', 'LLM', 'llm'], ['MCP', ':5090', ''], ['Policy API', ':5080', ''], ['SQLite', 'db', '']];
+  const nodeEls = names.map(([t, p, cls], i) => {
+    const n = pos(h('div', 'hnode ' + cls, `<div class="t">${t}</div><div class="p">${p}</div>`), HX[i] - 1110, 60);
+    hoodEl.append(n); return n;
+  });
+  for (let i = 0; i < 3; i++) hoodEl.append(pos(h('div', 'hline'), HC[i] - 1110, 114, HC[i + 1] - HC[i]));
+  const log = h('div', 'log'); hoodEl.append(log);
+  s.el.append(h('div', 'footnote', 'Tool calls and API responses captured from the running PoC · agent wording is representative'));
+
+  const hl = (i, a, b) => { const n = nodeEls[i]; n.dataset.hl = (n.dataset.hl ? n.dataset.hl + ';' : '') + `${a},${b}`; };
+  const dot = (cls, t0, dur, from, to) => { s.el.append(h('div', 'dot ' + cls, null, { 'data-move': `${t0},${dur},${HC[from]},${HY},${HC[to]},${HY}` })); };
+  const logLine = (t, tag, cls, text) => {
+    const e = at(h('div', 'll', `<span class="lt ${cls}">${tag}</span>${esc(text)}`), t, 'left');
+    e.dataset.collapse = 1; log.append(e);
+  };
+  const add = (e, t, anim = 'up') => { chat.append(at(e, t, anim)); e.dataset.collapse = 1; return e; };
+
+  let t = 0.8, lastCap = null;
+  for (const st of steps) {
+    if (st.cap) {
+      if (lastCap) lastCap.dataset.out = Math.min(+lastCap.dataset.out, t - 0.45);   // no overlapping captions
+      cap(s, t, t + st.dur, st.cap); lastCap = s.el.lastChild; continue;
+    }
+    if (st.user) {
+      const m = add(h('div', 'msg user', '<div class="who">You</div><span></span>'), t);
+      const span = m.lastChild; span.dataset.type = t + 0.4; span.dataset.text = st.user; span.dataset.cps = 32;
+      t += 0.4 + st.user.length / 32 + 0.8;
+    } else if (st.think) {
+      add(h('div', 'think', 'Model: ' + esc(st.think)), t, 'fade');
+      hl(0, t, t + 2.0);
+      logLine(t, 'LLM', 'ai', st.log || st.think);
+      t += 2.4;
+    } else if (st.agent) {
+      const m = add(h('div', 'msg agent', '<div class="who">Agent</div><span></span>'), t);
+      const span = m.lastChild; span.dataset.type = t + 0.3; span.dataset.text = st.agent; span.dataset.cps = 60;
+      hl(0, t, t + 0.3 + st.agent.length / 60);
+      t += 0.3 + st.agent.length / 60 + (st.hold ?? 1.6);
+    } else if (st.call != null) {
+      const c = calls[st.call], k = toolKind(c.tool), [method, path] = hood.http(c);
+      const perm = k === 'read' ? '<span class="perm ok">✓ allowed (read-only)</span>'
+        : k === 'destr' ? '<span class="perm danger">destructive · ✓ approved by you</span>'
+        : '<span class="perm ask">write · ✓ approved by you</span>';
+      const card = add(h('div', 'tool', `<div class="th"><span class="tag">TOOL CALL</span>${c.tool}${kindBadge(k)}</div>
+          <div class="args">${esc(JSON.stringify(c.arguments))}</div>`), t);
+      const p = at(h('div', '', perm), t + 0.7, 'fade'); card.append(p);
+      const res = at(h('div', 'res' + (c.isError ? ' err' : ''), esc(hood.preview(c))), t + 4.6, 'fade'); res.dataset.collapse = 1; card.append(res);
+      // traffic
+      logLine(t + 0.9, 'MCP →', 'mcp', `tools/call ${c.tool} ${JSON.stringify(c.arguments)}`);
+      dot('req', t + 0.9, 0.7, 0, 1); hl(1, t + 1.4, t + 2.2);
+      logLine(t + 1.7, 'HTTP→', 'http', `${method} ${path}`);
+      dot('req', t + 1.7, 0.7, 1, 2); hl(2, t + 2.2, t + 3.6);
+      logLine(t + 2.5, 'SQL', 'sql', hood.sql(c));
+      dot('req', t + 2.5, 0.5, 2, 3); hl(3, t + 2.9, t + 3.3);
+      const back = c.isError ? 'err' : 'res';
+      dot(back, t + 3.3, 0.5, 3, 2);
+      logLine(t + 3.7, 'HTTP←', c.isError ? 'bad' : 'ok', hood.status(c));
+      dot(back, t + 3.8, 0.5, 2, 1); dot(back, t + 4.2, 0.5, 1, 0); hl(0, t + 4.6, t + 5.6);
+      logLine(t + 4.6, 'MCP ←', c.isError ? 'bad' : 'ok', c.isError ? 'isError: true → the model reads the reason' : 'result → back to the model');
+      t += 6.2;
+    }
+  }
+  s.dur = t + 1.6;
+  return s;
+}
+
+const Q = C.scenarios;
+demo(1, 'A simple lookup', Q[0].calls, [
+  { cap: 'The model matches "a customer\'s name" to the SearchPolicies description.', dur: 9 },
+  { user: 'What policies does Amelia Hart have?' },
+  { think: 'a customer name, not a policy number → SearchPolicies', log: 'picks SearchPolicies (reads all 4 tool descriptions)' },
+  { cap: 'From here on it\'s plain code: tools/call → GET /policies → SQL → JSON.', dur: 8 },
+  { call: 0 },
+  { agent: 'Amelia Hart has two active policies:\n• HOM-100234: Home, 1 Mar 2026 to 28 Feb 2027\n• MOT-200871: Motor, 15 Jun 2026 to 14 Jun 2027', hold: 2.4 },
+]);
+demo(2, 'Chaining two tools', Q[1].calls, [
+  { cap: 'One tool\'s output (the policy number) becomes the next tool\'s input.', dur: 30 },
+  { user: 'What\'s the excess on Northgate Bakery\'s policy, and do they have any open claims?' },
+  { think: 'need the policy number first → SearchPolicies' },
+  { call: 0 },
+  { think: 'excess and claims are in the full record → GetPolicy' },
+  { call: 1 },
+  { agent: 'Northgate Bakery Ltd, policy COM-300045 (Commercial Property):\n• Excess: £2,500\n• One open claim: CLM-900145, oven fire on 18 Oct 2026, estimated £38,000', hold: 2.4 },
+]);
+demo(3, 'When the rules say no', Q[2].calls, [
+  { cap: 'The agent can only ask. The API decides, and this time it says no.', dur: 16 },
+  { user: 'Rahul Mehta had a burst pipe yesterday, about £900. Log a claim on his home policy.' },
+  { think: 'find his home policy → SearchPolicies' },
+  { call: 0 },
+  { think: 'all details given → FileClaim (asks you first)', log: 'picks FileClaim (write tool → client asks for approval)' },
+  { cap: 'The API returns 409 Conflict with a readable reason, and the agent explains it.', dur: 14 },
+  { call: 1 },
+  { agent: 'I couldn\'t log that claim. Rahul\'s home policy HOM-100512 is Lapsed (it expired on 9 Jan 2026), and claims can only be filed on active policies. He\'ll need to speak to the team about his cover.', hold: 2.6 },
+]);
+demo(4, 'Filing a claim', Q[3].calls, [
+  { cap: 'Before a write, the agent confirms the details, and the client asks you to approve the tool call.', dur: 30 },
+  { user: 'Amelia\'s roof was damaged in a storm on Tuesday, roughly £1,850. Can you log a claim?' },
+  { think: 'find her home policy → SearchPolicies' },
+  { call: 0 },
+  { agent: 'I\'ll file this claim on HOM-100234 (Home):\n• Loss date: Tue 24 Nov 2026\n• What happened: storm damage to the roof\n• Estimate: £1,850\nShall I go ahead?', hold: 0.8 },
+  { user: 'Yes, go ahead.' },
+  { call: 1 },
+  { agent: 'Done. Claim CLM-900202 is open on HOM-100234, reported today.', hold: 2.4 },
+]);
+demo(5, 'A destructive action', Q[4].calls, [
+  { cap: 'CancelPolicy is marked destructive, so it gets an explicit confirmation before anything changes.', dur: 32 },
+  { user: 'Cancel Siobhan O\'Neill\'s motor policy from next Monday, she sold the car.' },
+  { think: 'find her motor policy → SearchPolicies' },
+  { call: 0 },
+  { agent: 'This can\'t be undone. Cancel MOT-200990 (Motor, Siobhan O\'Neill) from Mon 30 Nov 2026, reason "Vehicle sold"?', hold: 0.8 },
+  { user: 'Yes, cancel it.' },
+  { call: 1 },
+  { agent: 'Cancelled. MOT-200990 ends on 30 Nov 2026, with a pro-rata premium refund of £164.66.', hold: 2.6 },
+]);
+
+// ================================================================== SCENE: takeaways
+{
+  const s = scene(24);
+  s.el.append(pos(at(h('h2', '', 'What we learned'), 0.2), 120, 90));
+  const items = [
+    ['Descriptions are the interface', 'The model only sees names and descriptions. Say when to use a tool, not just what it does.'],
+    ['Rules stay in the API', 'The agent can only ask. Validation and permissions are enforced by the API, as they always were.'],
+    ['Errors are part of the conversation', 'Clear 400/404/409 messages let the agent correct itself or explain the problem.'],
+    ['Flag risky tools', 'Read-only and destructive hints trigger confirmations before anything changes.'],
+  ];
+  const g = pos(h('div', 'grid2'), 120, 210, 1680);
+  items.forEach(([b, t], i) => g.append(at(h('div', 'card take', `<b>${b}</b><span style="color:var(--muted)">${t}</span>`), 1.0 + i * 1.2, 'up')));
+  s.el.append(g);
+  cap(s, 1.0, 23.4, 'Most of the work is writing clear descriptions and clear errors, not MCP plumbing.');
+}
+
+// ================================================================== SCENE: next steps
+{
+  const s = scene(22);
+  s.el.append(pos(at(h('div', 'kicker', 'Next'), 0.2), 120, 70), pos(at(h('h2', '', 'From PoC to APIM AI Gateway'), 0.3), 120, 110));
+  const st = [
+    ['Import', 'the Policy API into APIM from its OpenAPI spec (/openapi/v1.json)'],
+    ['Expose', 'chosen operations as an MCP server: no MCP code to maintain'],
+    ['Protect', 'with policies: Entra ID auth, rate limits, logging'],
+    ['Connect', 'agents to the gateway\'s MCP endpoint instead of localhost'],
+  ];
+  st.forEach(([a, b], i) => s.el.append(pos(at(h('div', 'step', `<div class="n" style="color:var(--cyan)">${i + 1}</div><div class="grow"><b>${a}</b>&nbsp; ${b}</div>`), 1.0 + i * 1.4, 'left'), 120, 230 + i * 110, 1500)));
+  s.el.append(pos(at(h('div', 'sub', 'Before going live, design for <b style="color:var(--text)">identity and per-user entitlements</b>.'), 8.0, 'fade'), 120, 720, 1600));
+  cap(s, 1.0, 21.4, 'The same API and the same tool descriptions carry straight over to the gateway.');
+}
+
+// ================================================================== SCENE: end
+{
+  const s = scene(8);
+  s.el.append(pos(at(h('h1', '', 'Thanks for watching'), 0.4), 160, 380),
+              pos(at(h('div', 'sub', 'Policy Admin MCP PoC · .NET 10 · C# MCP SDK · all data fictional'), 1.2), 160, 510, 1600));
+}
+
+// ------------------------------------------------------------------ timeline engine
+let total = 0;
+for (const s of scenes) {
+  s.start = total; total += s.dur;
+  s.ins = [...s.el.querySelectorAll('[data-in]')].map(e => ({ e, tin: +e.dataset.in, tout: e.dataset.out ? +e.dataset.out : null, anim: e.dataset.anim, col: !!e.dataset.collapse }));
+  s.types = [...s.el.querySelectorAll('[data-type]')].map(e => ({ e, t0: +e.dataset.type, txt: e.dataset.text, cps: +e.dataset.cps }));
+  s.hls = [...s.el.querySelectorAll('[data-hl]')].map(e => ({ e, r: e.dataset.hl.split(';').map(x => x.split(',').map(Number)) }));
+  s.moves = [...s.el.querySelectorAll('[data-move]')].map(e => ({ e, v: e.dataset.move.split(',').map(Number) }));
+}
+const clamp = x => Math.max(0, Math.min(1, x));
+const ease = x => 1 - Math.pow(1 - x, 3);
+const prog = document.getElementById('progress');
+
+function render(t) {
+  for (const s of scenes) {
+    const L = t - s.start, vis = L >= 0 && L < s.dur;
+    s.el.style.display = vis ? 'block' : 'none';
+    if (!vis) continue;
+    s.el.style.opacity = Math.min(1, L / 0.5, (s.dur - L) / 0.5);
+    for (const it of s.ins) {
+      const p = ease(clamp((L - it.tin) / 0.55));
+      const q = it.tout != null ? clamp((L - it.tout) / 0.4) : 0;
+      if (it.col) it.e.style.display = L < it.tin ? 'none' : '';
+      const o = p * (1 - q);
+      it.e.style.opacity = o;
+      let tr = '';
+      if (it.anim === 'up') tr = `translateY(${(1 - p) * 30}px)`;
+      else if (it.anim === 'left') tr = `translateX(${-(1 - p) * 40}px)`;
+      else if (it.anim === 'pop') tr = `scale(${0.88 + 0.12 * p})`;
+      if (it.e.classList.contains('cap')) tr = 'translateX(-50%) ' + tr;
+      it.e.style.transform = tr;
+    }
+    for (const ty of s.types) {
+      const n = Math.max(0, Math.floor((L - ty.t0) * ty.cps));
+      const done = n >= ty.txt.length;
+      ty.e.textContent = ty.txt.slice(0, n) + (done || L < ty.t0 ? '' : '▍');
+    }
+    for (const hl of s.hls) hl.e.classList.toggle('on', hl.r.some(([a, b]) => L >= a && L < b));
+    for (const m of s.moves) {
+      const [t0, d, x1, y1, x2, y2] = m.v, p = (L - t0) / d;
+      if (p < 0 || p > 1) { m.e.style.display = 'none'; continue; }
+      const e = ease(p);
+      m.e.style.display = 'block'; m.e.style.left = (x1 + (x2 - x1) * e) + 'px'; m.e.style.top = (y1 + (y2 - y1) * e) + 'px';
+    }
+  }
+  prog.style.width = (100 * t / total) + '%';
+}
+window.__render = render;
+window.__duration = total;
+window.__scenes = scenes.map(s => [+s.start.toFixed(1), +s.dur.toFixed(1)]);
+
+// ------------------------------------------------------------------ live playback
+const params = new URLSearchParams(location.search);
+const recording = params.has('record');
+function fit() {
+  const k = recording ? 1 : Math.min(innerWidth / 1920, innerHeight / 1080);
+  stage.style.transform = `translate(${(innerWidth - 1920 * k) / 2}px, ${(innerHeight - 1080 * k) / 2}px) scale(${k})`;
+}
+addEventListener('resize', fit); fit();
+if (recording) {
+  document.getElementById('controls').remove();
+  stage.style.transform = 'none';
+  render(0);
+} else {
+  let t = +(params.get('t') || 0), last = performance.now(), paused = false;
+  addEventListener('keydown', e => {
+    if (e.code === 'Space') paused = !paused;
+    if (e.code === 'ArrowRight') t = Math.min(total, t + 5);
+    if (e.code === 'ArrowLeft') t = Math.max(0, t - 5);
+  });
+  (function loop(now) {
+    if (!paused) t += (now - last) / 1000;
+    last = now; if (t > total) t = 0;
+    render(t); requestAnimationFrame(loop);
+  })(performance.now());
+}
+</script>
+</body>
+</html>

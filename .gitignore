@@ -1,0 +1,16 @@
+bin/
+obj/
+*.db
+*.db-shm
+*.db-wal
+.vs/
+*.user
+
+# Local settings and secrets
+.claude/settings.local.json
+.env
+*.pfx
+
+# Generated video output (see demo-video/README.md)
+demo-video/*.mp4
+demo-video/stills/

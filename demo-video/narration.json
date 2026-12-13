@@ -1,0 +1,52 @@
+[
+  { "scene": 0,  "at": 0.6,  "text": "From API to AI agent. How the Model Context Protocol, or M C P, lets an AI agent safely use a real insurance API." },
+
+  { "scene": 1,  "at": 1.6,  "text": "Traditional APIs are built for developers. Someone reads the docs, then writes code for every call." },
+  { "scene": 1,  "at": 9.0,  "text": "With M C P, the agent asks the server what tools it has, reads their descriptions, and decides which one to call. One open protocol, for any agent and any system." },
+
+  { "scene": 2,  "at": 0.8,  "text": "The proof of concept is two small dot net services, plus an off-the-shelf AI agent, Claude Code." },
+  { "scene": 2,  "at": 8.8,  "text": "The agent picks a tool, and the M C P server turns that tool call into an ordinary HTTP request to the Policy API." },
+  { "scene": 2,  "at": 17.5, "text": "In production, the AI Gateway in Azure API Management can play the M C P server's role, generated straight from the API's Open API spec." },
+
+  { "scene": 3,  "at": 0.8,  "text": "Part one. The Policy API is plain REST: two reads, a write, and a cancel. It knows nothing about AI." },
+  { "scene": 3,  "at": 10.2,  "text": "The business rules live here, so no agent can get around them. For example, claims are only allowed on active policies." },
+  { "scene": 3,  "at": 18.6, "text": "When a rule is broken, the API returns a clear error, such as a 409 Conflict, which an agent can read and explain." },
+
+  { "scene": 4,  "at": 1.0,  "text": "Part two: the M C P server. Each C sharp method becomes one tool, mapped one to one to an API operation." },
+  { "scene": 4,  "at": 9.6,  "text": "The description is the interface. It's the only thing the model reads when choosing a tool, so it says when to use it, and what to pass." },
+  { "scene": 4,  "at": 20.8, "text": "Tools are also flagged as read-only or destructive, so the client can ask for your approval before anything risky happens." },
+
+  { "scene": 5,  "at": 1.0,  "text": "Part three. The agent sends your question, plus the tool descriptions, to the model. The model picks a tool and its arguments, and ordinary code does the rest." },
+  { "scene": 5,  "at": 13.4, "text": "Only two of the seven steps involve AI: choosing the tool, and writing the answer. Everything else is predictable code." },
+
+  { "scene": 6,  "at": 0.4,  "text": "Part four: five real questions. The conversation is on the left, and what happens under the hood is on the right." },
+
+  { "scene": 7,  "at": 0.8,  "text": "Question one: a simple lookup." },
+  { "scene": 7,  "at": 3.8,  "text": "The model sees a customer's name, not a policy number, so it picks Search Policies." },
+  { "scene": 7,  "at": 9.6,  "text": "From here it's plain code: an HTTP GET, a database query, and JSON back." },
+
+  { "scene": 8,  "at": 0.8,  "text": "Question two chains two tools." },
+  { "scene": 8,  "at": 4.5,  "text": "The agent needs the policy number first, so it searches by name." },
+  { "scene": 8,  "at": 13.1, "text": "Then it passes that policy number to Get Policy, to fetch the excess and the claims." },
+  { "scene": 8,  "at": 21.8, "text": "One tool's output became the next tool's input." },
+
+  { "scene": 9,  "at": 0.8,  "text": "Question three: when the rules say no." },
+  { "scene": 9,  "at": 4.6,  "text": "The agent finds Rahul's home policy, then tries to file the claim." },
+  { "scene": 9,  "at": 15.6, "text": "But the policy has lapsed. The API refuses with a 409 Conflict, and a readable reason." },
+  { "scene": 9,  "at": 23.4, "text": "The agent can only ask. The API decides." },
+
+  { "scene": 10, "at": 0.8,  "text": "Question four: filing a claim." },
+  { "scene": 10, "at": 4.7,  "text": "First, the agent finds Amelia's home policy." },
+  { "scene": 10, "at": 13.3, "text": "Because this is a write, it confirms the details before doing anything." },
+  { "scene": 10, "at": 18.6, "text": "You approve the tool call, and the API creates the claim." },
+
+  { "scene": 11, "at": 0.8,  "text": "Question five: a destructive action." },
+  { "scene": 11, "at": 4.3,  "text": "Cancel Policy is flagged as destructive, so the agent spells out exactly what will happen, and asks you to confirm." },
+  { "scene": 11, "at": 17.5, "text": "Only after your explicit yes does the cancellation go through, with a pro-rata refund worked out by the API." },
+
+  { "scene": 12, "at": 1.0,  "text": "So, what did we learn? Descriptions are the interface: say when to use a tool, not just what it does. The rules stay in the API. Clear errors let the agent correct itself, or explain the problem. And flag risky tools, so people confirm before anything changes." },
+
+  { "scene": 13, "at": 1.0,  "text": "Next, the move to the API Management AI Gateway. Import the Policy API from its Open API spec, expose the chosen operations as an M C P server, protect it with Entra I D, rate limits and logging, and point agents at the gateway. Before going live, design for identity and per-user permissions." },
+
+  { "scene": 14, "at": 0.4,  "text": "Thanks for watching." }
+]

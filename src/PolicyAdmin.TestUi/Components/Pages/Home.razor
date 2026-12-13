@@ -1,0 +1,750 @@
+﻿@page "/"
+@using Markdig
+@using Microsoft.Extensions.AI
+@using Microsoft.Extensions.Options
+@using PolicyAdmin.TestUi.Services
+@implements IAsyncDisposable
+@inject ClaudeCliRunner Runner
+@inject LocalAgentRunner LocalRunner
+@inject McpProbe Probe
+@inject IOptions<ClaudeCliOptions> CliOptions
+@inject IJSRuntime JS
+
+<PageTitle>MCP Test Bench · Policy Admin</PageTitle>
+
+<div class="app">
+    @* ------------------------------------------------------------ header *@
+    <header class="top">
+        <div class="brand">
+            <span class="logo">@Icons.Shield</span>
+            <div class="brand-text">
+                <strong>Policy Admin</strong>
+                <span>MCP test bench</span>
+            </div>
+        </div>
+
+        <ol class="hops" aria-label="Request path">
+            @if (agentKind == AgentKind.Claude)
+            {
+                <li class="hop @Led(claudeVersion is not null)" title="@(claudeVersion is null ? "The claude CLI couldn't be started. Is Claude Code installed?" : "Claude Code CLI, using your sign-in")">
+                    <span class="led"></span><span class="hop-name">Claude Code</span><span class="hop-detail">@(claudeVersion ?? "not found")</span>
+                </li>
+            }
+            else
+            {
+                <li class="hop @Led(ollama?.Ok)" title="@(ollama?.Error ?? $"Ollama at {LocalRunner.OllamaUrl}, running on this machine")">
+                    <span class="led"></span><span class="hop-name">Ollama</span><span class="hop-detail">@localModel</span>
+                </li>
+            }
+            <li class="hop-arrow">@Icons.Chevron</li>
+            <li class="hop @Led(probe?.McpOk)" title="@(probe?.McpError ?? Options.McpUrl)">
+                <span class="led"></span><span class="hop-name">MCP server</span><span class="hop-detail">@HostPort(Options.McpUrl)</span>
+            </li>
+            <li class="hop-arrow">@Icons.Chevron</li>
+            <li class="hop @Led(probe?.ApiOk)" title="@(probe?.ApiError ?? Options.PolicyApiUrl)">
+                <span class="led"></span><span class="hop-name">Policy API</span><span class="hop-detail">@HostPort(Options.PolicyApiUrl)</span>
+            </li>
+        </ol>
+
+        <button class="btn ghost" @onclick="NewChat" disabled="@(busy || turns.Count == 0)">@Icons.Plus New chat</button>
+    </header>
+
+    @* ------------------------------------------------------------ conversation *@
+    <main class="conversation">
+        <div class="scroll" @ref="scrollEl">
+            <div class="column">
+                @if (turns.Count == 0)
+                {
+                    <section class="welcome">
+                        <span class="welcome-mark">@Icons.Spark</span>
+                        <h1>What would you like to check?</h1>
+                        <p>
+                            @if (agentKind == AgentKind.Claude)
+                            {
+                                <text>Each question runs through Claude Code with only the <code>@Options.McpServerName</code> MCP server attached.</text>
+                            }
+                            else
+                            {
+                                <text>Each question runs on your local agent: <code>@localModel</code> in Ollama with the <code>@Options.McpServerName</code> MCP server. Nothing leaves this machine.</text>
+                            }
+                            Every tool call shows up in the trace, and you can open any call to see exactly what was sent and returned.
+                        </p>
+                        <div class="examples">
+                            @foreach (var ex in Examples)
+                            {
+                                <button class="example" @onclick="() => UseExample(ex.Text)" disabled="@busy">
+                                    <span class="tag @(ex.Writes ? "write" : "read")">@(ex.Writes ? "Write" : "Read")</span>
+                                    <span>@ex.Text</span>
+                                </button>
+                            }
+                        </div>
+                    </section>
+                }
+
+                @foreach (var turn in turns)
+                {
+                    <div class="user-row"><div class="bubble">@turn.Prompt</div></div>
+
+                    <div class="agent-row">
+                        <div class="avatar @(turn.Agent == AgentKind.Local ? "local" : "")">@(turn.Agent == AgentKind.Local ? Icons.Chip : Icons.Spark)</div>
+                        <div class="agent-body">
+                            @foreach (var step in turn.Steps)
+                            {
+                                if (step is TextStep text)
+                                {
+                                    <div class="prose">@((MarkupString)Markdown.ToHtml(text.Text, MarkdownPipeline))</div>
+                                }
+                                else if (step is ToolStep t)
+                                {
+                                    <button class="step @t.State.ToString().ToLowerInvariant() @(selected == t ? "selected" : "")"
+                                            @onclick="() => Select(t)" title="Open in the inspector">
+                                        <span class="step-icon">@StateIcon(t.State)</span>
+                                        <span class="step-tool">@t.Tool</span>
+                                        <span class="tag @t.Kind.ToString().ToLowerInvariant()">@KindLabel(t.Kind)</span>
+                                        <span class="step-args">@t.ArgsSummary()</span>
+                                        <span class="step-time">@(t.State switch { ToolCallState.Denied => t.DenyReason ?? "refused", ToolCallState.AwaitingApproval => "needs approval", _ => t.DurationText })</span>
+                                    </button>
+                                    @if (t.State == ToolCallState.AwaitingApproval)
+                                    {
+                                        <div class="approval @t.Kind.ToString().ToLowerInvariant()" role="alertdialog" aria-label="Approve tool call">
+                                            <span class="approval-icon">@Icons.Alert</span>
+                                            <div class="approval-text">
+                                                <strong>Allow @t.Tool?</strong>
+                                                <span>@(t.Kind == ToolKind.Destructive ? "This can't be undone." : "This changes the database.") Check the arguments in the inspector.</span>
+                                            </div>
+                                            <button class="btn ghost" @onclick="() => Decide(t, false)">Decline</button>
+                                            <button class="btn approve" @onclick="() => Decide(t, true)">Approve</button>
+                                        </div>
+                                    }
+                                }
+                            }
+
+                            @if (turn.Running && !turn.Steps.OfType<ToolStep>().Any(s => s.State == ToolCallState.AwaitingApproval))
+                            {
+                                <div class="thinking">
+                                    <span class="dots"><i></i><i></i><i></i></span>
+                                    @(turn.ThinkingTokens > 0 ? $"Thinking · ~{turn.ThinkingTokens:N0} tokens" : "Working")
+                                </div>
+                            }
+
+                            @if (turn.Error is not null)
+                            {
+                                <div class="alert">@Icons.Alert<span>@turn.Error</span></div>
+                            }
+
+                            @if (turn.Stats is { } s)
+                            {
+                                <div class="meta">
+                                    <span>@turn.Model</span>
+                                    <span>@s.ModelTurns model @(s.ModelTurns == 1 ? "turn" : "turns")</span>
+                                    <span>@((s.DurationMs / 1000.0).ToString("0.0")) s</span>
+                                    @if (s.CostUsd is { } cost)
+                                    {
+                                        <span title="What this answer would cost on an API key, at list price. Not billed with a subscription sign-in.">≈ $@cost.ToString("0.0000")</span>
+                                    }
+                                    else
+                                    {
+                                        @if (s.InputTokens is not null || s.OutputTokens is not null)
+                                        {
+                                            <span title="Tokens across all model requests in this answer">@((s.InputTokens ?? 0).ToString("N0")) in · @((s.OutputTokens ?? 0).ToString("N0")) out</span>
+                                        }
+                                        <span class="meta-local">local · free</span>
+                                    }
+                                    @if (!turn.WritesAllowed) { <span class="meta-lock">@Icons.Lock read-only</span> }
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+
+        <div class="composer-wrap">
+            <div class="composer @(busy ? "busy" : "")">
+                <textarea @ref="inputEl" rows="1" @bind="draft" @bind:event="oninput" @onkeydown="OnComposerKeyDown" disabled="@busy"
+                          placeholder="Ask about a policy, a claim or a cancellation…" aria-label="Message"></textarea>
+                <div class="composer-bar">
+                    <label class="chip-select agent-select" title="@(sessionStarted ? "Start a new chat to change agent" : "Which agent answers")">
+                        <span>Agent</span>
+                        <select @bind="agentKind" disabled="@(busy || sessionStarted)">
+                            <option value="@AgentKind.Claude">Claude Code</option>
+                            <option value="@AgentKind.Local">Local (Ollama)</option>
+                        </select>
+                    </label>
+                    <label class="chip-select" title="Model">
+                        <span>Model</span>
+                        @if (agentKind == AgentKind.Claude)
+                        {
+                            <select @bind="claudeModel" disabled="@busy">
+                                @foreach (var m in Options.Models) { <option value="@m">@m</option> }
+                            </select>
+                        }
+                        else
+                        {
+                            <select @bind="localModel" disabled="@(busy || sessionStarted)">
+                                @foreach (var m in LocalModels) { <option value="@m">@m</option> }
+                            </select>
+                        }
+                    </label>
+                    @if (agentKind == AgentKind.Claude)
+                    {
+                        <label class="chip-select" title="Effort">
+                            <span>Effort</span>
+                            <select @bind="effort" disabled="@busy">
+                                <option value="">default</option>
+                                <option value="low">low</option>
+                                <option value="medium">medium</option>
+                                <option value="high">high</option>
+                            </select>
+                        </label>
+                    }
+                    <label class="switch @(allowWrites ? "on" : "")" title="@WriteSwitchTitle">
+                        <input type="checkbox" role="switch" @bind="allowWrites" disabled="@busy" />
+                        <span class="track"><span class="thumb"></span></span>
+                        <span>Write tools @(allowWrites ? "on" : "off")</span>
+                    </label>
+
+                    <span class="spacer"></span>
+
+                    @if (busy)
+                    {
+                        <button class="round stop" @onclick="Stop" title="Stop">@Icons.Stop</button>
+                    }
+                    else
+                    {
+                        <button id="send-button" class="round" @onclick="Send" disabled="@string.IsNullOrWhiteSpace(draft)" title="Send (Enter)">@Icons.Send</button>
+                    }
+                </div>
+            </div>
+            <p class="hint">
+                Enter to send · Shift+Enter for a new line ·
+                @if (!allowWrites) { <span>write calls will be refused</span> }
+                else if (agentKind == AgentKind.Local) { <strong class="warn-text">you'll be asked to approve each write</strong> }
+                else { <strong class="warn-text">write tools will change the database without asking</strong> }
+            </p>
+        </div>
+    </main>
+
+    @* ------------------------------------------------------------ inspector *@
+    <aside class="inspector">
+        <nav class="tabs" role="tablist">
+            <button role="tab" class="@(tab == Tab.Session ? "active" : "")" @onclick="() => tab = Tab.Session">Session</button>
+            <button role="tab" class="@(tab == Tab.Tools ? "active" : "")" @onclick="() => tab = Tab.Tools">
+                Tools <span class="count">@(probe?.Tools.Count ?? 0)</span>
+            </button>
+            <button role="tab" class="@(tab == Tab.Call ? "active" : "")" @onclick="() => tab = Tab.Call" disabled="@(selected is null)">Tool call</button>
+        </nav>
+
+        <div class="panel">
+            @switch (tab)
+            {
+                case Tab.Call when selected is { } c:
+                    var info = ToolInfo(c.Tool);
+                    <section class="call-head">
+                        <div class="call-title">
+                            <span class="step-icon @c.State.ToString().ToLowerInvariant()">@StateIcon(c.State)</span>
+                            <h2>@c.Tool</h2>
+                            <span class="tag @c.Kind.ToString().ToLowerInvariant()">@KindLabel(c.Kind)</span>
+                        </div>
+                        <dl class="facts">
+                            <div><dt>Status</dt><dd>@StateText(c)</dd></div>
+                            <div><dt>Time</dt><dd>@(c.DurationText is { Length: > 0 } d ? d : "—")</dd></div>
+                            <div><dt>Server</dt><dd>@c.Server</dd></div>
+                        </dl>
+                        @if (c.State == ToolCallState.AwaitingApproval)
+                        {
+                            <div class="approval compact @c.Kind.ToString().ToLowerInvariant()">
+                                <div class="approval-text"><strong>Waiting for you</strong><span>The tool hasn't run yet.</span></div>
+                                <button class="btn ghost" @onclick="() => Decide(c, false)">Decline</button>
+                                <button class="btn approve" @onclick="() => Decide(c, true)">Approve</button>
+                            </div>
+                        }
+                    </section>
+
+                    <section class="block">
+                        <div class="block-head"><h3>Arguments</h3><button class="icon-btn" title="Copy" @onclick="() => CopyAsync(Json.Pretty(c.InputJson))">@Icons.Copy</button></div>
+                        <pre class="code">@Json.Highlight(c.InputJson)</pre>
+                    </section>
+
+                    <section class="block">
+                        <div class="block-head">
+                            <h3>@(c.State switch
+                                {
+                                    ToolCallState.Denied => "Not run: message returned to the model",
+                                    ToolCallState.Failed => "Error returned to the model",
+                                    ToolCallState.Running => "Waiting for result",
+                                    ToolCallState.AwaitingApproval => "Not run yet",
+                                    _ => "Result returned to the model",
+                                })</h3>
+                            @if (c.Output is not null) { <button class="icon-btn" title="Copy" @onclick="() => CopyAsync(Json.Pretty(c.Output))">@Icons.Copy</button> }
+                        </div>
+                        <pre class="code @(c.State is ToolCallState.Failed or ToolCallState.Denied ? "bad" : "")">@if (c.Output is null) { <text>…</text> } else { @Json.Highlight(c.Output) }</pre>
+                    </section>
+
+                    @if (info?.Description is { } desc)
+                    {
+                        <section class="block">
+                            <h3>Tool description the model read</h3>
+                            <p class="desc">@desc</p>
+                        </section>
+                    }
+                    break;
+
+                case Tab.Tools:
+                    @if (probe is { McpOk: false })
+                    {
+                        <div class="alert">@Icons.Alert<span>Couldn't read the tool list from @Options.McpUrl (@probe.McpError). Is PolicyAdmin.Mcp running?</span></div>
+                    }
+                    else if (probe is not null)
+                    {
+                        <p class="panel-intro">What <code>tools/list</code> returns. These descriptions and hints are all the model knows about each tool.</p>
+                        @foreach (var tool in probe.Tools)
+                        {
+                            var kind = KindOf(tool);
+                            var access = tool.ReadOnly ? ("allowed", "yes")
+                                : !allowWrites ? ("blocked", "no")
+                                : agentKind == AgentKind.Local ? ("asks first", "ask")
+                                : ("allowed", "yes");
+                            <details class="tool-card">
+                                <summary>
+                                    <span class="tool-card-name">@tool.Name</span>
+                                    <span class="tag @kind.ToString().ToLowerInvariant()">@KindLabel(kind)</span>
+                                    <span class="allowed @access.Item2">@access.Item1</span>
+                                </summary>
+                                <p class="desc">@tool.Description</p>
+                                <div class="hints">
+                                    <span class="@(tool.ReadOnly ? "on" : "")">readOnly</span>
+                                    <span class="@(tool.Destructive ? "on" : "")">destructive</span>
+                                    <span class="@(tool.Idempotent ? "on" : "")">idempotent</span>
+                                </div>
+                                <ul class="params">
+                                    @foreach (var p in tool.Params)
+                                    {
+                                        <li>
+                                            <code>@p.Name</code><span class="ptype">@p.Type</span>
+                                            @if (p.Required) { <span class="preq">required</span> }
+                                            <div class="pdesc">@p.Description</div>
+                                        </li>
+                                    }
+                                </ul>
+                            </details>
+                        }
+                    }
+                    break;
+
+                default:
+                    <section class="block">
+                        <h3>Connection</h3>
+                        <ul class="status-list">
+                            <li class="@(agentKind == AgentKind.Claude ? "current" : "")">
+                                <span class="led @Led(claudeVersion is not null)"></span>Claude Code
+                                <span class="muted">@(claudeVersion is null ? "not found on PATH" : $"v{claudeVersion}")</span>
+                            </li>
+                            <li class="@(agentKind == AgentKind.Local ? "current" : "")">
+                                <span class="led @Led(ollama?.Ok)"></span>Ollama
+                                <span class="muted">@(ollama is null ? "checking…" : ollama.Ok ? $"v{ollama.Version} · {ollama.Models.Count} models" : ollama.Error)</span>
+                            </li>
+                            <li><span class="led @Led(probe?.McpOk)"></span>MCP server <span class="muted">@(probe is null ? "checking…" : probe.McpOk ? $"{probe.ServerName} {probe.ServerVersion}" : probe.McpError)</span></li>
+                            <li><span class="led @Led(probe?.ApiOk)"></span>Policy API <span class="muted">@(probe is null ? "checking…" : probe.ApiOk ? "responding" : probe.ApiError)</span></li>
+                        </ul>
+                    </section>
+
+                    @if (probe?.Instructions is { } instructions)
+                    {
+                        <section class="block">
+                            <h3>Server instructions</h3>
+                            <p class="desc">@instructions</p>
+                        </section>
+                    }
+
+                    <section class="block">
+                        <div class="block-head">
+                            <h3>@(agentKind == AgentKind.Claude ? "Agent system prompt" : "Local agent instructions")</h3>
+                            @if (sessionStarted) { <span class="muted small">@Icons.Lock fixed for this chat</span> }
+                        </div>
+                        @if (agentKind == AgentKind.Claude)
+                        {
+                            <textarea class="sysprompt" rows="6" @bind="claudePrompt" disabled="@(busy || sessionStarted)"
+                                      placeholder="Empty: Claude Code's default system prompt."></textarea>
+                            <p class="muted small">Sent with the first message, with today's date added. Start a new chat to change it.</p>
+                        }
+                        else
+                        {
+                            <textarea class="sysprompt" rows="9" @bind="localPrompt" disabled="@(busy || sessionStarted)"
+                                      placeholder="Empty: the agent's default instructions."></textarea>
+                            <p class="muted small">
+                                The same instructions as PolicyAdmin.Agent. Today's date, a calendar of the past and coming week, and the
+                                server instructions are added after them, so editing this won't break dates.
+                                @if (!sessionStarted && localPrompt.Trim() != PolicyAdmin.AgentCore.PolicyAgent.DefaultInstructions.Trim())
+                                {
+                                    <button class="link-btn" @onclick="() => localPrompt = PolicyAdmin.AgentCore.PolicyAgent.DefaultInstructions">Reset to default</button>
+                                }
+                            </p>
+                        }
+                    </section>
+
+                    <section class="block">
+                        <h3>This chat</h3>
+                        <dl class="facts">
+                            <div><dt>Questions</dt><dd>@turns.Count</dd></div>
+                            <div><dt>Tool calls</dt><dd>@turns.Sum(t => t.Steps.Count(s => s is ToolStep))</dd></div>
+                            @if (agentKind == AgentKind.Claude)
+                            {
+                                <div title="What this chat would cost on an API key. Not billed with a subscription sign-in."><dt>Cost (API)</dt><dd>$@turns.Sum(t => t.Stats?.CostUsd ?? 0).ToString("0.0000")</dd></div>
+                            }
+                            else
+                            {
+                                <div title="Input plus output tokens, all model requests"><dt>Tokens</dt><dd>@turns.Sum(t => (t.Stats?.InputTokens ?? 0) + (t.Stats?.OutputTokens ?? 0)).ToString("N0")</dd></div>
+                            }
+                        </dl>
+                        @if (sessionStarted && agentKind == AgentKind.Claude)
+                        {
+                            <p class="muted small">
+                                Session <code>@sessionId</code>
+                                <button class="icon-btn" title="Copy session id" @onclick="() => CopyAsync(sessionId.ToString())">@Icons.Copy</button>
+                            </p>
+                        }
+                    </section>
+                    break;
+            }
+        </div>
+    </aside>
+</div>
+
+@code {
+    private static readonly MarkdownPipeline MarkdownPipeline =
+        new MarkdownPipelineBuilder().UseAdvancedExtensions().DisableHtml().Build();
+
+    private sealed record Example(string Text, bool Writes);
+
+    private static readonly Example[] Examples =
+    [
+        new("What policies does Amelia Hart have?", false),
+        new("Show me the claims on COM-300045.", false),
+        new("Northgate Bakery has had a break-in, can you log a claim?", true),
+        new("Siobhan O'Neill has sold her car. Cancel her motor policy from next Monday.", true),
+    ];
+
+    private enum Tab { Session, Tools, Call }
+
+    private ClaudeCliOptions Options => CliOptions.Value;
+
+    private readonly List<Turn> turns = [];
+    private readonly Dictionary<string, ToolStep> toolCalls = [];
+    private bool sessionStarted;
+
+    // Agent choice. Each agent keeps its own model and prompt, so switching back and forth loses nothing.
+    private AgentKind agentKind = AgentKind.Claude;
+    private string claudeModel = "", localModel = "";
+    private string claudePrompt = "", localPrompt = PolicyAdmin.AgentCore.PolicyAgent.DefaultInstructions;
+    private string effort = "";
+    private bool allowWrites;
+    private string draft = "";
+
+    // Claude Code keeps the conversation in its own session store; the local agent's lives here.
+    private Guid sessionId = Guid.NewGuid();
+    private List<ChatMessage> localHistory = [];
+
+    private bool busy;
+    private CancellationTokenSource? turnCts;
+    private readonly CancellationTokenSource pageCts = new();
+
+    private ProbeResult? probe;
+    private OllamaStatus? ollama;
+    private string? claudeVersion;
+    private Tab tab = Tab.Session;
+    private ToolStep? selected;
+
+    private ElementReference scrollEl, inputEl;
+    private IJSObjectReference? module;
+    private bool scrollPending, resizePending;
+
+    private IReadOnlyList<string> LocalModels =>
+        ollama is { Ok: true, Models.Count: > 0 } ? ollama.Models : [localModel];
+
+    private string WriteSwitchTitle => (allowWrites, agentKind) switch
+    {
+        (false, _) => "Only read-only tools can run. Write calls are refused and the model is told so.",
+        (true, AgentKind.Local) => "Write calls pause for you to approve or decline.",
+        _ => "Write tools run without asking you, and change the database.",
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        claudeModel = Options.DefaultModel;
+        claudePrompt = Options.DefaultSystemPrompt;
+        localModel = LocalRunner.DefaultModel;
+        await RefreshStatusAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            module = await JS.InvokeAsync<IJSObjectReference>("import", "./chat.js");
+            await module.InvokeVoidAsync("initComposer", inputEl);
+            _ = StatusLoopAsync();
+        }
+        if (module is null) return;
+        if (resizePending)
+        {
+            resizePending = false;
+            await module.InvokeVoidAsync("resize", inputEl);
+        }
+        if (scrollPending)
+        {
+            scrollPending = false;
+            await module.InvokeVoidAsync("scrollToBottom", scrollEl);
+        }
+    }
+
+    // ------------------------------------------------------------ status
+
+    private async Task RefreshStatusAsync()
+    {
+        var probeTask = Probe.ProbeAsync(pageCts.Token);
+        var ollamaTask = LocalRunner.GetStatusAsync(pageCts.Token);
+        claudeVersion = await Runner.GetVersionAsync();
+        probe = await probeTask;
+        ollama = await ollamaTask;
+
+        // Keep the chosen local model if Ollama has it; otherwise fall back to the configured default, or the first one.
+        if (ollama is { Ok: true, Models.Count: > 0 } && !ollama.Models.Contains(localModel) && !sessionStarted)
+            localModel = ollama.Models.Contains(LocalRunner.DefaultModel) ? LocalRunner.DefaultModel : ollama.Models[0];
+    }
+
+    private async Task StatusLoopAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(pageCts.Token))
+            {
+                if (busy) continue;
+                await RefreshStatusAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    // ------------------------------------------------------------ chat
+
+    private void UseExample(string text)
+    {
+        draft = text;
+        resizePending = true;
+    }
+
+    private void NewChat()
+    {
+        turns.Clear();
+        toolCalls.Clear();
+        sessionId = Guid.NewGuid();
+        localHistory = [];
+        sessionStarted = false;
+        selected = null;
+        tab = Tab.Session;
+    }
+
+    private void Stop() => turnCts?.Cancel();
+
+    // Enter sends, Shift+Enter is a new line. Handled here rather than by clicking the Send button from JS:
+    // Blazor delivers the textarea's input event before this keydown, so draft is always current, even
+    // when text was pasted a moment ago and the button hasn't been re-enabled yet.
+    private Task OnComposerKeyDown(KeyboardEventArgs e) =>
+        e is { Key: "Enter", ShiftKey: false } ? Send() : Task.CompletedTask;
+
+    private void Select(ToolStep t)
+    {
+        selected = t;
+        tab = Tab.Call;
+    }
+
+    /// <summary>Approve or Decline on a local-agent write call. The agent is waiting on this.</summary>
+    private void Decide(ToolStep t, bool approved)
+    {
+        if (t.Approval is not { } decision) return;
+        t.Approval = null;
+        if (approved) t.State = ToolCallState.Running;
+        else t.DenyReason = "declined by you";
+        decision.TrySetResult(approved);
+    }
+
+    private async Task Send()
+    {
+        var prompt = draft.Trim();
+        if (prompt.Length == 0 || busy) return;
+
+        draft = "";
+        resizePending = true;
+        var model = agentKind == AgentKind.Claude ? claudeModel : localModel;
+        var turn = new Turn { Prompt = prompt, Agent = agentKind, Model = model, WritesAllowed = allowWrites };
+        turns.Add(turn);
+        busy = true;
+        scrollPending = true;
+        turnCts = new CancellationTokenSource();
+
+        IAsyncEnumerable<AgentEvent> events;
+        if (agentKind == AgentKind.Claude)
+        {
+            // Write tools off: allow only the tools the server marks read-only (config list if the probe failed).
+            IReadOnlyList<string>? allowed = allowWrites ? null
+                : probe is { McpOk: true } p ? p.Tools.Where(t => t.ReadOnly).Select(t => t.Name).ToList()
+                : Options.ReadOnlyTools;
+            events = Runner.RunTurnAsync(new CliTurnRequest(prompt, sessionId, sessionStarted, model,
+                                                            string.IsNullOrEmpty(effort) ? null : effort, allowed, claudePrompt), turnCts.Token);
+        }
+        else
+        {
+            events = LocalRunner.RunTurnAsync(new LocalTurnRequest(prompt, localHistory, model, allowWrites, localPrompt), turnCts.Token);
+        }
+
+        try
+        {
+            await foreach (var e in events)
+            {
+                Apply(turn, e);
+                scrollPending = true;
+                StateHasChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            turn.Error = $"Unexpected error: {ex.Message}";
+        }
+        finally
+        {
+            foreach (var t in turn.Steps.OfType<ToolStep>().Where(t => t.State is ToolCallState.Running or ToolCallState.AwaitingApproval))
+            {
+                t.Approval?.TrySetCanceled();
+                t.Approval = null;
+                t.State = ToolCallState.Failed;
+                t.Output ??= "No result: the turn ended before the tool returned.";
+                t.CompletedAt ??= DateTime.UtcNow;
+            }
+            turn.Running = false;
+            busy = false;
+            turnCts.Dispose();
+            turnCts = null;
+            scrollPending = true;
+        }
+    }
+
+    private void Apply(Turn turn, AgentEvent e)
+    {
+        switch (e)
+        {
+            case SessionStarted s:
+                sessionStarted = true;
+                var ours = s.McpServers.FirstOrDefault(x => x.Name == Options.McpServerName);
+                if (ours is not { Status: "connected" })
+                    turn.Error = $"Claude Code couldn't connect to the {Options.McpServerName} MCP server ({ours?.Status ?? "not listed"}). Is PolicyAdmin.Mcp running?";
+                break;
+
+            case Thinking th:
+                turn.ThinkingTokens = th.EstimatedTokens;
+                break;
+
+            case AssistantText a:
+                turn.ThinkingTokens = 0;
+                turn.Steps.Add(new TextStep(a.Text));
+                break;
+
+            case AssistantTextDelta d:
+                turn.ThinkingTokens = 0;
+                if (turn.Steps.LastOrDefault() is TextStep last) last.Text += d.Text;
+                else turn.Steps.Add(new TextStep(d.Text));
+                break;
+
+            case ToolCallStarted t:
+                turn.ThinkingTokens = 0;
+                var (server, tool) = ToolStep.SplitName(t.Name);
+                var step = new ToolStep { Id = t.Id, Server = server, Tool = tool, InputJson = t.InputJson, Kind = KindOf(tool) };
+                toolCalls[t.Id] = step;
+                turn.Steps.Add(step);
+                break;
+
+            case ApprovalRequested a when toolCalls.TryGetValue(a.Id, out var pending):
+                pending.State = ToolCallState.AwaitingApproval;
+                pending.Approval = a.Decision;
+                Select(pending); // show the full arguments while the person decides
+                break;
+
+            case ToolCallDenied d when toolCalls.TryGetValue(d.Id, out var denied):
+                denied.State = ToolCallState.Denied;
+                denied.DenyReason ??= "write tools off";
+                denied.Output = d.Message;
+                break;
+
+            case ToolCallCompleted c when toolCalls.TryGetValue(c.Id, out var done):
+                if (done.State == ToolCallState.Denied) break; // keep the refusal message
+                done.State = c.IsError ? ToolCallState.Failed : ToolCallState.Succeeded;
+                done.Output = c.Output;
+                done.CompletedAt = DateTime.UtcNow;
+                break;
+
+            case TurnCompleted r:
+                if (r.IsError) turn.Error = $"The turn ended with an error ({r.Subtype}). {r.ResultText}";
+                turn.Stats = new TurnStats(r.ModelTurns, r.DurationMs, r.CostUsd, r.InputTokens, r.OutputTokens);
+                break;
+
+            case CliFailed f:
+                turn.Error = f.Message;
+                break;
+        }
+    }
+
+    private Task CopyAsync(string text) => module?.InvokeVoidAsync("copyText", text).AsTask() ?? Task.CompletedTask;
+
+    // ------------------------------------------------------------ display helpers
+
+    private McpToolInfo? ToolInfo(string name) => probe?.Tools.FirstOrDefault(t => t.Name == name);
+
+    private ToolKind KindOf(string tool) => ToolInfo(tool) is { } info
+        ? KindOf(info)
+        : Options.ReadOnlyTools.Contains(tool) ? ToolKind.Read : ToolKind.Write;
+
+    private static ToolKind KindOf(McpToolInfo t) =>
+        t.ReadOnly ? ToolKind.Read : t.Destructive ? ToolKind.Destructive : ToolKind.Write;
+
+    private static string KindLabel(ToolKind k) => k switch
+    {
+        ToolKind.Read => "Read",
+        ToolKind.Write => "Write",
+        _ => "Destructive",
+    };
+
+    private static MarkupString StateIcon(ToolCallState s) => s switch
+    {
+        ToolCallState.Running => Icons.Spinner,
+        ToolCallState.AwaitingApproval => Icons.Hand,
+        ToolCallState.Succeeded => Icons.Check,
+        ToolCallState.Failed => Icons.Cross,
+        _ => Icons.Ban,
+    };
+
+    private static string StateText(ToolStep t) => t.State switch
+    {
+        ToolCallState.Running => "Running",
+        ToolCallState.AwaitingApproval => "Needs approval",
+        ToolCallState.Succeeded => "Succeeded",
+        ToolCallState.Failed => "Returned an error",
+        _ => $"Not run ({t.DenyReason ?? "refused"})",
+    };
+
+    private static string Led(bool? ok) => ok switch { true => "ok", false => "bad", null => "unknown" };
+
+    private static string HostPort(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) ? $":{u.Port}" : url;
+
+    public async ValueTask DisposeAsync()
+    {
+        turnCts?.Cancel();
+        pageCts.Cancel();
+        pageCts.Dispose();
+        if (module is not null)
+        {
+            try { await module.DisposeAsync(); } catch (JSDisconnectedException) { }
+        }
+    }
+}
